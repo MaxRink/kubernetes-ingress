@@ -39,9 +39,9 @@ more info about custom annotations can be found in [annotations-custom.md](annot
 | [cors-respond-to-options](#CORS) | [bool](#bool) | "false" | cors-enable |:large_blue_circle:|:large_blue_circle:|:white_circle:|
 | [cookie-persistence](#cookie-persistence) | string |  |  |:large_blue_circle:|:white_circle:|:large_blue_circle:|
 | [cookie-persistence-no-dynamic](#cookie-persistence-no-dynamic) | string |  |  |:large_blue_circle:|:white_circle:|:large_blue_circle:|
-| [source-ip-persistence](#source-ip-persistence) :construction:(dev) | [bool](#bool) |  |  |:large_blue_circle:|:white_circle:|:large_blue_circle:|
-| [source-ip-persistence-size](#source-ip-persistence) :construction:(dev) | string | "1m" | source-ip-persistence |:large_blue_circle:|:white_circle:|:large_blue_circle:|
-| [source-ip-persistence-expire](#source-ip-persistence) :construction:(dev) | string | "30m" | source-ip-persistence |:large_blue_circle:|:white_circle:|:large_blue_circle:|
+| [source-ip-persistence](#source-ip-persistence) | [bool](#bool) |  |  |:large_blue_circle:|:white_circle:|:large_blue_circle:|
+| [source-ip-persistence-size](#source-ip-persistence) | string | "1m" | source-ip-persistence |:large_blue_circle:|:white_circle:|:large_blue_circle:|
+| [source-ip-persistence-expire](#source-ip-persistence) | string | "30m" | source-ip-persistence |:large_blue_circle:|:white_circle:|:large_blue_circle:|
 | [dontlognull](#logging) | [bool](#bool) | "true" |  |:large_blue_circle:|:white_circle:|:white_circle:|
 | [src-ip-header](#src-ip-header) | string | "null" |  |:large_blue_circle:|:large_blue_circle:|:white_circle:|
 | [forwarded-for](#x-forwarded-for) | [bool](#bool) | "true" |  |:large_blue_circle:|:large_blue_circle:|:large_blue_circle:|
@@ -1874,9 +1874,6 @@ set-host: "example.local"
 
 ##### `source-ip-persistence`
 
-
-  > :construction: this is only available from next version, currently available in dev build
-
   Enables source IP based persistent connections (sticky sessions) between a client and a pod by creating a backend stick table and sticking on the request source address.
   This persistence mode works for HTTP and TCP backends and can be used together with source-hash or MagLev-style balancing so that hash-based placement chooses the initial pod while the stick table preserves the selected pod across later requests and failover events.
 
@@ -1903,9 +1900,6 @@ source-ip-persistence: "true"
 
 ##### `source-ip-persistence-size`
 
-
-  > :construction: this is only available from next version, currently available in dev build
-
   Sets the size of the source IP persistence stick table.
 
   Available on:  `configmap`  `service`
@@ -1923,9 +1917,6 @@ source-ip-persistence-size: "1m"
 ```
 
 ##### `source-ip-persistence-expire`
-
-
-  > :construction: this is only available from next version, currently available in dev build
 
   Sets how long an idle source IP persistence table entry is kept.
 

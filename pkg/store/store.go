@@ -34,7 +34,6 @@ type K8s struct {
 	NamespacesAccess  NamespacesWatch
 	Namespaces        map[string]*Namespace
 	IngressClasses    map[string]*IngressClass
-	SecretsProcessed  map[string]struct{}
 	BackendsProcessed map[string]BackendOwner // backend name -> ingress which built it
 	// RoutesProcessedByMapFile records, per map file, which ingress declared each of its keys
 	// during the current reconciliation. Reset at every reconciliation, like BackendsProcessed.
@@ -63,6 +62,7 @@ type K8s struct {
 	RoutesProcessedByMapFile map[string]map[string]RouteOwner
 	HaProxyPods              map[string]struct{}
 	FrontendRC               *rc.ResourceCounter
+	PublishService           *utils.NamespaceValue
 	PublishServiceAddresses  []string
 	UpdateAllIngresses       bool
 	IngressesByService       map[string]*utils.OrderedSet[string, *Ingress] // service fqn -> ingress name -> ingress
@@ -87,6 +87,7 @@ var logger = utils.GetLogger()
 func NewK8sStore(args utils.OSArgs) K8s {
 	store := K8s{
 		Namespaces:     make(map[string]*Namespace),
+		PublishService: utils.ParseNamespaceValue(args.PublishService),
 		IngressClasses: make(map[string]*IngressClass),
 		NamespacesAccess: NamespacesWatch{
 			Whitelist: map[string]struct{}{},
@@ -110,7 +111,6 @@ func NewK8sStore(args utils.OSArgs) K8s {
 				Name:      args.ConfigMapPatternFiles.Name,
 			},
 		},
-		SecretsProcessed:         map[string]struct{}{},
 		BackendsProcessed:        map[string]BackendOwner{},
 		RoutesProcessedByMapFile: map[string]map[string]RouteOwner{},
 
@@ -143,26 +143,21 @@ func (k *K8s) Clean() {
 				data.Status = EMPTY
 			}
 		}
-		for _, serviceEndpointSlices := range namespace.Endpoints {
-			for _, slice := range serviceEndpointSlices {
-				switch slice.Status {
-				case DELETED:
-					delete(namespace.Endpoints[slice.Service], slice.SliceName)
-					if len(namespace.Endpoints[slice.Service]) == 0 {
-						delete(namespace.Endpoints, slice.Service)
-						delete(namespace.HAProxyRuntime, slice.Service)
-						delete(namespace.HAProxyRuntimeStandalone, slice.Service)
-					}
-				default:
+		for service, slices := range namespace.Endpoints {
+			for name, slice := range slices {
+				if slice.Status == DELETED {
+					delete(slices, name)
+				} else {
 					slice.Status = EMPTY
-					for _, backend := range namespace.HAProxyRuntime[slice.Service] {
-						for _, srv := range backend.HAProxySrvs {
-							srv.Modified = false
-						}
-					}
 				}
 			}
+			if len(slices) == 0 {
+				delete(namespace.Endpoints, service)
+			}
 		}
+		// A missing slice does not mean the process finished draining. Consume
+		// confirmed tombstones only after commit; retain unresolved runtime owners.
+		cleanRuntimeOwners(namespace)
 		for _, data := range namespace.Secret {
 			switch data.Status {
 			case DELETED:
@@ -192,7 +187,6 @@ func (k *K8s) Clean() {
 			cm.Status = EMPTY
 		}
 	}
-	k.SecretsProcessed = map[string]struct{}{}
 	// Same nature as the Status fields above: a publish service event raises it to ask for
 	// every ingress to be published again, and the sync which did it has consumed it. It
 	// cannot be reset by the status manager, which receives the store by value.

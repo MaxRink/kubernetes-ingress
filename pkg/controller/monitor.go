@@ -32,16 +32,21 @@ func (c *HAProxyController) SyncData() {
 		change := false
 		switch job.SyncType {
 		case k8ssync.COMMAND:
+			previousAuxTime := c.auxCfgModTime
 			c.auxCfgManager()
-			// create a NeedAction function.
-			if hadChanges || instance.NeedReload() {
+			// A reload left pending by a failed sync must respect the quiet
+			// retry backoff. Fresh resource and auxiliary file changes do not.
+			switch {
+			case hadChanges || previousAuxTime != c.auxCfgModTime || (!c.syncFailed && instance.NeedReload()):
 				c.updateHAProxy()
 				hadChanges = false
-				if job.EventProcessed != nil {
-					close(job.EventProcessed)
-				}
-				continue
+			case c.syncFailed || c.store.HasPendingServerWork():
+				c.retryPendingWork()
 			}
+			if job.EventProcessed != nil {
+				close(job.EventProcessed)
+			}
+			continue
 		case k8ssync.CR_GLOBAL:
 			var data *v3.Global
 			if job.Data != nil {
@@ -94,9 +99,6 @@ func (c *HAProxyController) SyncData() {
 		case k8ssync.POD:
 			//revive:disable-next-line:unchecked-type-assertion
 			change = c.store.EventPod(job.Data.(store.PodEvent))
-		case k8ssync.PUBLISH_SERVICE:
-			//revive:disable-next-line:unchecked-type-assertion
-			change = c.store.EventPublishService(ns, job.Data.(*store.Service))
 		case k8ssync.CUSTOM_RESOURCE:
 			change = true
 		case k8ssync.CR_TCP:

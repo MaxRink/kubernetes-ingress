@@ -1,13 +1,14 @@
 
 # ![HAProxy](../assets/images/haproxy-weblogo-210x49.png "HAProxy")
 
-## HAProxy kubernetes ingress controller 3.2
+## HAProxy kubernetes ingress controller 3.4
 
 ### Documentation
 
 - [Controller options](controller.md)
 - [Custom resource definitions](custom-resources.md)
 - [Annotations](annotations.md)
+- [Path-scoped security rules](path-scoped-security.md)
 - [Prometheus](prometheus.md)
 
 ### Lifecycle

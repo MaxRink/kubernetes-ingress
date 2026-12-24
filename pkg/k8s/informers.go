@@ -147,6 +147,7 @@ func (k k8s) getServiceInformer(eventChan chan k8ssync.SyncDataEvent, factory in
 				Annotations: store.CopyAnnotations(data.ObjectMeta.Annotations),
 				Ports:       []store.ServicePort{},
 				Status:      status,
+				Addresses:   getServiceAddresses(data),
 			}
 			if data.Spec.Type == corev1.ServiceTypeExternalName {
 				item.DNS = data.Spec.ExternalName
@@ -160,18 +161,6 @@ func (k k8s) getServiceInformer(eventChan chan k8ssync.SyncDataEvent, factory in
 			}
 			logIncomingK8sEvent(logger, item, data.UID, data.ResourceVersion)
 			eventChan <- ToSyncDataEvent(item, item, data.UID, data.ResourceVersion)
-			if k.publishSvc != nil && k.publishSvc.Namespace == item.Namespace && k.publishSvc.Name == item.Name {
-				// item copy because of ADDED handler in events.go which must modify the STATUS based solely on addresses
-				itemCopy := *item
-				itemCopy.Addresses = getServiceAddresses(data)
-				logger.Tracef("[RUNTIME] [K8s] %s %s: %s", k8ssync.PUBLISH_SERVICE, item.Status, item.Name)
-				eventChan <- k8ssync.SyncDataEvent{
-					SyncType:  k8ssync.PUBLISH_SERVICE,
-					Namespace: item.Namespace,
-					Name:      item.Name,
-					Data:      &itemCopy,
-				}
-			}
 		},
 		DeleteFunc: func(obj interface{}) {
 			data, ok := obj.(*corev1.Service)
@@ -188,22 +177,13 @@ func (k k8s) getServiceInformer(eventChan chan k8ssync.SyncDataEvent, factory in
 				Name:        data.GetName(),
 				Annotations: store.CopyAnnotations(data.ObjectMeta.Annotations),
 				Status:      status,
+				Addresses:   getServiceAddresses(data),
 			}
 			if data.Spec.Type == corev1.ServiceTypeExternalName {
 				item.DNS = data.Spec.ExternalName
 			}
 			logIncomingK8sEvent(logger, item, data.UID, data.ResourceVersion)
 			eventChan <- ToSyncDataEvent(item, item, data.UID, data.ResourceVersion)
-			if k.publishSvc != nil && k.publishSvc.Namespace == item.Namespace && k.publishSvc.Name == item.Name {
-				item.Addresses = getServiceAddresses(data)
-				logger.Tracef("[RUNTIME] [K8s] %s %s: %s", k8ssync.PUBLISH_SERVICE, item.Status, item.Name)
-				eventChan <- k8ssync.SyncDataEvent{
-					SyncType:  k8ssync.PUBLISH_SERVICE,
-					Namespace: data.Namespace,
-					Name:      data.Name,
-					Data:      item,
-				}
-			}
 		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
 			data1, ok := oldObj.(*corev1.Service)
@@ -233,6 +213,7 @@ func (k k8s) getServiceInformer(eventChan chan k8ssync.SyncDataEvent, factory in
 				Annotations: store.CopyAnnotations(data2.ObjectMeta.Annotations),
 				Ports:       []store.ServicePort{},
 				Status:      status,
+				Addresses:   getServiceAddresses(data2),
 			}
 			if data2.Spec.Type == corev1.ServiceTypeExternalName {
 				item2.DNS = data2.Spec.ExternalName
@@ -247,17 +228,6 @@ func (k k8s) getServiceInformer(eventChan chan k8ssync.SyncDataEvent, factory in
 
 			logIncomingK8sEvent(logger, item2, data2.UID, data2.ResourceVersion)
 			eventChan <- ToSyncDataEvent(item2, item2, data2.UID, data2.ResourceVersion)
-
-			if k.publishSvc != nil && k.publishSvc.Namespace == item2.Namespace && k.publishSvc.Name == item2.Name {
-				item2.Addresses = getServiceAddresses(data2)
-				logger.Tracef("[RUNTIME] [K8s] %s %s: %s", k8ssync.PUBLISH_SERVICE, item2.Status, item2.Name)
-				eventChan <- k8ssync.SyncDataEvent{
-					SyncType:  k8ssync.PUBLISH_SERVICE,
-					Namespace: item2.Namespace,
-					Name:      item2.Name,
-					Data:      item2,
-				}
-			}
 		},
 	})
 	logger.Error(err)
@@ -530,48 +500,65 @@ func (k k8s) getEndpointsInformer(eventChan chan k8ssync.SyncDataEvent, factory 
 }
 
 func (k *k8s) getPodInformer(namespace, podPrefix string, resyncPeriod time.Duration, eventChan chan k8ssync.SyncDataEvent) cache.Controller { //nolint:ireturn
-	var prefix string
 	watchlist := cache.NewListWatchFromClient(k.builtInClient.CoreV1().RESTClient(), "pods", namespace, fields.Nothing())
 	_, eController := cache.NewInformerWithOptions(
 		cache.InformerOptions{
 			ListerWatcher: watchlist,
 			ObjectType:    &corev1.Pod{},
 			ResyncPeriod:  resyncPeriod,
-			Handler: cache.ResourceEventHandlerFuncs{
-				AddFunc: func(obj interface{}) {
-					meta := obj.(*corev1.Pod).ObjectMeta
-					prefix, _ = utils.GetPodPrefix(meta.Name)
-					if prefix != podPrefix {
-						return
-					}
-					item := store.PodEvent{Status: store.ADDED, Name: meta.Name, Namespace: meta.Namespace}
-					eventChan <- ToSyncDataEvent(item, item, meta.UID, meta.ResourceVersion)
-				},
-				DeleteFunc: func(obj interface{}) {
-					//revive:disable-next-line:unchecked-type-assertion
-					meta := obj.(*corev1.Pod).ObjectMeta
-					prefix, _ = utils.GetPodPrefix(meta.Name)
-					if prefix != podPrefix {
-						return
-					}
-					item := store.PodEvent{Status: store.DELETED, Name: meta.Name, Namespace: meta.Namespace}
-					eventChan <- ToSyncDataEvent(item, item, meta.UID, meta.ResourceVersion)
-				},
-				UpdateFunc: func(oldObj, newObj interface{}) {
-					//revive:disable-next-line:unchecked-type-assertion
-					meta := newObj.(*corev1.Pod).ObjectMeta
-					prefix, _ = utils.GetPodPrefix(meta.Name)
-					if prefix != podPrefix {
-						return
-					}
-					item := store.PodEvent{Status: store.MODIFIED, Name: meta.Name, Namespace: meta.Namespace}
-					eventChan <- ToSyncDataEvent(item, item, meta.UID, meta.ResourceVersion)
-				},
-			},
+			Handler:       podEventHandlers(podPrefix, eventChan),
 		},
 	)
 
 	return eController
+}
+
+func podEventHandlers(podPrefix string, eventChan chan k8ssync.SyncDataEvent) cache.ResourceEventHandlerFuncs {
+	var prefix string
+	return cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj interface{}) {
+			meta := obj.(*corev1.Pod).ObjectMeta
+			prefix, _ = utils.GetPodPrefix(meta.Name)
+			if prefix != podPrefix {
+				return
+			}
+			item := store.PodEvent{Status: store.ADDED, Name: meta.Name, Namespace: meta.Namespace}
+			eventChan <- ToSyncDataEvent(item, item, meta.UID, meta.ResourceVersion)
+		},
+		DeleteFunc: func(obj interface{}) {
+			// When the watch missed the delete, client-go hands over a tombstone with the
+			// last known state of the pod instead of the pod itself.
+			if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+				obj = tombstone.Obj
+			}
+			pod, ok := obj.(*corev1.Pod)
+			if !ok {
+				logger.Errorf("%s: Invalid data from k8s api, %s", k8ssync.POD, obj)
+				return
+			}
+			meta := pod.ObjectMeta
+			prefix, _ = utils.GetPodPrefix(meta.Name)
+			if prefix != podPrefix {
+				return
+			}
+			item := store.PodEvent{Status: store.DELETED, Name: meta.Name, Namespace: meta.Namespace}
+			eventChan <- ToSyncDataEvent(item, item, meta.UID, meta.ResourceVersion)
+		},
+		UpdateFunc: func(oldObj, newObj interface{}) {
+			pod, ok := newObj.(*corev1.Pod)
+			if !ok {
+				logger.Errorf("%s: Invalid data from k8s api, %s", k8ssync.POD, newObj)
+				return
+			}
+			meta := pod.ObjectMeta
+			prefix, _ = utils.GetPodPrefix(meta.Name)
+			if prefix != podPrefix {
+				return
+			}
+			item := store.PodEvent{Status: store.MODIFIED, Name: meta.Name, Namespace: meta.Namespace}
+			eventChan <- ToSyncDataEvent(item, item, meta.UID, meta.ResourceVersion)
+		},
+	}
 }
 
 func (k k8s) addIngressClassHandlers(eventChan chan k8ssync.SyncDataEvent, informer cache.SharedIndexInformer) {
@@ -802,7 +789,7 @@ func (k k8s) convertToEndpoints(obj interface{}, status store.Status) (*store.En
 			}
 		}
 		return item, nil
-	case *corev1.Endpoints: //lint:ignore SA1019 EndpointSlice are future, but we still want to keep support
+	case *corev1.Endpoints:
 		item := &store.Endpoints{
 			Namespace: data.GetNamespace(),
 			Service:   data.GetName(),

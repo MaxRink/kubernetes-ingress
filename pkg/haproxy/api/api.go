@@ -48,10 +48,13 @@ type HAProxyClient interface { //nolint:interfacebloat
 	BackendDeleteAllUnnecessary() ([]string, error)
 	BackendCustomAnnotationsSet(backendName string, value []string) error
 	BackendRuleDeleteAll(backend string)
-	BackendServerDeleteAll(backendName string) error
 	BackendServerCreate(backendName string, data models.Server) error
 	BackendServerCreateOrUpdate(backendName string, data models.Server) error
 	BackendServerRuntimeCreate(backend *models.Backend, data models.Server, sectionDefaults *models.DefaultServer) error
+	BackendServerRuntimeGet(backendName string, serverName string) (*models.RuntimeServer, error)
+	BackendServerRuntimeDisable(backendName string, serverName string) error
+	BackendServerRuntimeEnable(backendName string, serverName string) error
+	BackendServerRuntimeDelete(backendName string, serverName string) error
 	BackendServerEdit(backendName string, data models.Server) error
 	BackendServerDelete(backendName string, serverName string) error
 	BackendServerGet(serverName, backendNa string) (*models.Server, error)
@@ -99,6 +102,8 @@ type HAProxyClient interface { //nolint:interfacebloat
 	SetServerAddrAndState([]RuntimeServerData) error
 	SetAuxCfgFile(auxCfgFile string)
 	SyncBackendSrvs(backend *store.RuntimeBackend) error
+	DeleteMaintServers(backend *store.RuntimeBackend) error
+	DeleteRuntimeServers(backend *store.RuntimeBackend) (deleted bool, err error)
 	UserListDeleteAll() error
 	UserListExistsByGroup(group string) (bool, error)
 	UserListCreateByGroup(group string, userPasswordMap map[string][]byte) error
@@ -122,6 +127,8 @@ type CertAuth interface {
 	CertAuthEntryCreate(filename string) error
 	CertAuthEntrySet(filename string, payload []byte) error
 	CertAuthEntryCommit(filename string) error
+	CertAuthEntryAbort(filename string) error
+	CertAuthEntryDelete(filename string) error
 	CertEntryAbort(filename string) error
 	CertEntryDelete(filename string) error
 }
@@ -350,6 +357,8 @@ func (c *clientNative) APIStartTransaction() error {
 
 	hash, err := c.computeConfigurationHash(configuration)
 	if err != nil {
+		// Callers only dispose after a successful start.
+		c.APIDisposeTransaction()
 		return err
 	}
 	c.configurationHashAtTransactionStart = hash
@@ -445,8 +454,16 @@ func (c *clientNative) APIFinalCommitTransaction() error {
 }
 
 func (c *clientNative) APIDisposeTransaction() {
+	// A transaction neither committed nor deleted, e.g. after an error, would stay in memory.
+	// Deleting a committed or already deleted transaction is a no-op.
+	if c.activeTransaction != "" {
+		if configuration, err := c.nativeAPI.Configuration(); err == nil {
+			logger.Error(configuration.DeleteTransaction(c.activeTransaction))
+		}
+	}
 	logger.ResetFields()
 	c.activeTransaction = ""
+	rutracker.GetRuntimeUpdateTracker().Reset()
 }
 
 func (c *clientNative) SetAuxCfgFile(auxCfgFile string) {
@@ -484,6 +501,13 @@ func (c *clientNative) processServers(backendName string, configuration configur
 				errs.Add(errEditServer)
 			}
 		} else {
+			// A MAINT entry created in the file is removed again by
+			// BackendServersDeleteAllInMaint in this same commit: the committed file
+			// does not change and the running process was already converged through
+			// the socket (disabled, or disabled and retried later), so no reload is needed.
+			if server.Maintenance == "enabled" {
+				continue
+			}
 			// Skip the reload when the runtime already created this server.
 			tracker := rutracker.GetRuntimeUpdateTracker()
 			status := tracker.GlobalStatusForServer(backendName, server.Name)
